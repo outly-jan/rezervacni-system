@@ -160,6 +160,19 @@ function rs_je_ext_vypnuto(int $id): bool {
     return true;
 }
 
+function rs_ext_zakaz_od(): string {
+    $d = (string)get_option('rs_ext_zakaz_od', '');
+    return preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) ? $d : '';
+}
+function rs_ext_zakazano(string $datum_do): bool {
+    $z = rs_ext_zakaz_od();
+    return $z !== '' && date('Y-m-d', strtotime($datum_do)) >= $z;
+}
+function rs_ext_zakaz_text(): string {
+    $z = rs_ext_zakaz_od();
+    return $z ? 'Externí rezervace termínů od ' . date('j. n. Y', strtotime($z)) . ' zatím nepřijímáme. Termíny budou otevřeny později.' : '';
+}
+
 function rs_ext_vypnuto_badge(int $id): string {
     if (get_post_meta($id, 'rs_ext_vypnuto', true) !== '1') return '';
     $od   = get_post_meta($id, 'rs_ext_vypnuto_od', true);
@@ -244,6 +257,10 @@ function rs_ajax_check_volno(): void {
     if (strtotime($od) >= strtotime($do_)) { wp_send_json_success(null); return; }
     $seg_ids = array_map('intval', (array)($_POST['seg_ids'] ?? []));
     $nova_typ = sanitize_key($_POST['typ'] ?? '');
+    if ($nova_typ !== 'interni' && rs_ext_zakazano($do_)) {
+        wp_send_json_success(['volno' => false, 'zakaz' => rs_ext_zakaz_text()]);
+        return;
+    }
     wp_send_json_success(['volno' => rs_je_volno($pid, $seg_ids, $od, $do_, 0, $nova_typ)]);
 }
 function rs_ares_ajax() {
@@ -751,6 +768,7 @@ function rs_css() { ?>
 .rs-kal-table th{background:#1a5c2a;color:#fff;padding:8px;text-align:center}
 .rs-kal-table td{border:1px solid #ddd;padding:6px;text-align:center;vertical-align:top;min-width:40px}
 .rs-kal-free{display:inline-block;background:#d4edda;color:#155724;font-size:13px;border-radius:50%;width:22px;height:22px;line-height:22px;text-align:center}
+.rs-kal-lock{display:inline-block;background:#e8e8e8;color:#777;font-size:13px;border-radius:50%;width:22px;height:22px;line-height:22px;text-align:center;cursor:help}
 .rs-kal-busy{display:inline-block;background:#f8d7da;color:#721c24;font-size:13px;border-radius:50%;width:22px;height:22px;line-height:22px;text-align:center}
 .rs-kal-partial{display:inline-block;background:#fff3cd;color:#e65c00;font-size:16px;border-radius:50%;width:22px;height:22px;line-height:22px;text-align:center}
 .rs-kal-table td[onclick]{cursor:pointer}.rs-kal-table td[onclick]:hover{background:#f0f4f0}
@@ -1644,6 +1662,8 @@ function rs_sekce_nastaveni(): string {
         if (!wp_verify_nonce($_POST['_wpnonce'] ?? '', 'rs_nastaveni')) return rs_alert('Neplatný token.','error');
 
         update_option('rs_vzdusne_aktivni', isset($_POST['vzdusne_aktivni']) ? '1' : '0');
+        $zakaz_od = sanitize_text_field($_POST['ext_zakaz_od'] ?? '');
+        update_option('rs_ext_zakaz_od', preg_match('/^\d{4}-\d{2}-\d{2}$/', $zakaz_od) ? $zakaz_od : '');
         update_option('rs_doplnujici_info_ext', wp_kses_post($_POST['doplnujici_info_ext'] ?? ''));
         update_option('rs_doplnujici_info_int', wp_kses_post($_POST['doplnujici_info_int'] ?? ''));
         update_option('rs_stredisko_kontakt_jmeno', sanitize_text_field($_POST['stredisko_kontakt_jmeno'] ?? ''));
@@ -1685,6 +1705,12 @@ function rs_sekce_nastaveni(): string {
     echo "<h3 class='rs-section-title'>Nastavení</h3>{$zprava}";
     echo "<form method='post'>" . wp_nonce_field('rs_nastaveni','_wpnonce',true,false);
     echo "<input type='hidden' name='rs_nast_action' value='ulozit'>";
+
+    // Uzávěra externích rezervací
+    echo "<div class='rs-card'><h4 class='rs-card-title'>Uzávěra externích rezervací</h4>";
+    echo "<p style='font-size:13px;color:#555;margin-bottom:12px'>Od zadaného data dále nepůjde přes veřejný formulář rezervovat. Interní rezervace vedoucích fungují dál a už podané žádosti se nemění. Pole nechte prázdné, pokud uzávěra nemá platit.</p>";
+    echo "<div class='rs-form-group' style='max-width:220px'><label>Zakázat externí rezervace od data</label><input type='date' name='ext_zakaz_od' value='" . esc_attr(rs_ext_zakaz_od()) . "'></div>";
+    echo "</div>";
 
     // Doplňující informace
     echo "<div class='rs-card'><h4 class='rs-card-title'>Doplňující informace</h4>";
@@ -3056,6 +3082,9 @@ function rs_kalendar_sc(array $atts): string {
     $prostory = array_values(array_filter($prostory, fn($p) => !rs_je_ext_vypnuto($p->ID)));
     if (empty($prostory)) { echo "<p>Žádné objekty nejsou momentálně k dispozici pro rezervaci.</p></div>"; return ob_get_clean(); }
 
+    $zakaz_od_kal = $is_privileged ? '' : rs_ext_zakaz_od();
+    if (rs_ext_zakaz_od()) echo rs_alert(rs_ext_zakaz_text(), 'warning');
+
     // Tab bar
     echo "<div style='display:flex;flex-wrap:wrap;gap:0;border-bottom:2px solid #1a5c2a;margin-bottom:0'>";
     foreach ($prostory as $i => $p) {
@@ -3214,6 +3243,7 @@ function rs_kalendar_sc(array $atts): string {
                 $hod        = !empty($pending[$tid][$d]) ? "<span style='position:absolute;bottom:1px;right:2px;font-size:8px;line-height:1;pointer-events:none;opacity:.8'>⏳</span>" : '';
                 if ($stav === 'full')         echo "<td{$td_attr}{$click}><span class='rs-kal-busy'>✕</span>{$hod}{$lupa}</td>";
                 elseif ($stav === 'partial')  echo "<td{$td_attr}{$click}><span class='rs-kal-partial'>●</span>{$hod}{$lupa}</td>";
+                elseif ($zakaz_od_kal && sprintf('%04d-%02d-%02d', $rok, $mesic, $d) >= $zakaz_od_kal) echo "<td{$td_attr}><span class='rs-kal-lock' title='Externí rezervace zatím nejsou možné'>–</span></td>";
                 else                         echo "<td{$td_attr}><span class='rs-kal-free'>✓</span></td>";
             }
             echo "</tr>";
@@ -3227,6 +3257,7 @@ function rs_kalendar_sc(array $atts): string {
         echo "<span><span class='rs-kal-free' style='font-size:11px;width:18px;height:18px;line-height:18px'>✓</span> Volno</span>";
         echo "<span><span class='rs-kal-partial' style='font-size:13px;width:18px;height:18px;line-height:18px'>●</span> Částečně obsazeno <span style='opacity:.7'>(🔍 kliknutím detail)</span></span>";
         echo "<span><span class='rs-kal-busy' style='font-size:11px;width:18px;height:18px;line-height:18px'>✕</span> Obsazeno celý den <span style='opacity:.7'>(🔍 kliknutím detail)</span></span>";
+        if ($zakaz_od_kal) echo "<span><span class='rs-kal-lock' style='font-size:11px;width:18px;height:18px;line-height:18px'>–</span> Externí rezervace zatím nejsou možné</span>";
         echo "<span>⏳ Čeká na schválení</span>";
         echo "<span>⭐ Státní svátek <span style='opacity:.7'>(najetím myší zobrazí název)</span></span>";
         echo "<span>🎒 Školní prázdniny <span style='opacity:.7'>(najetím myší zobrazí název)</span></span>";
@@ -3550,6 +3581,7 @@ function rs_formular_sc(): string {
     }
 
     echo "<h3 style='margin-bottom:16px'>Žádost o rezervaci</h3>{$zprava}";
+    if (rs_ext_zakaz_od()) echo rs_alert(rs_ext_zakaz_text(), 'warning');
 
     echo "<form method='post' id='rs-ext-form'>" . wp_nonce_field('rs_formular','_wpnonce',true,false);
     echo "<input type='hidden' name='rs_formular_odeslat' value='1'>";
@@ -3642,14 +3674,16 @@ function rs_formular_sc(): string {
 
     $cas_style = $old_cd ? " style='display:none'" : '';
     $den_style = $old_cd ? '' : " style='display:none'";
+    $zmax_d  = rs_ext_zakaz_od() ? " max='" . date('Y-m-d', strtotime(rs_ext_zakaz_od() . ' -1 day')) . "'" : '';
+    $zmax_dt = $zmax_d ? " max='" . date('Y-m-d', strtotime(rs_ext_zakaz_od() . ' -1 day')) . "T23:59'" : '';
     echo "<div class='rs-form-group' style='margin-bottom:6px'><label style='display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:400'><input type='checkbox' name='ext_cely_den'" . ($old_cd ? ' checked' : '') . " onchange='rsCelyDen(this,\"ext\")' style='width:auto'> Celý den</label></div>";
     echo "<div id='rs-ext-cas-wrap'{$cas_style}><div class='rs-form-row'>";
-    echo "<div class='rs-form-group'><label>Datum a čas od *</label><input type='datetime-local' name='ext_datum_od'" . ($old_cd ? '' : ' required') . $ov('ext_datum_od') . " onchange='var d=document.querySelector(\"[name=ext_datum_do]\");if(d){d.min=this.value;if(!d.value||d.value<this.value)d.value=this.value;}rsCheckVolno();'></div>";
-    echo "<div class='rs-form-group'><label>Datum a čas do *</label><input type='datetime-local' name='ext_datum_do'" . ($old_cd ? '' : ' required') . $ov('ext_datum_do') . " onchange='rsCheckVolno();'></div>";
+    echo "<div class='rs-form-group'><label>Datum a čas od *</label><input type='datetime-local' name='ext_datum_od'{$zmax_dt}" . ($old_cd ? '' : ' required') . $ov('ext_datum_od') . " onchange='var d=document.querySelector(\"[name=ext_datum_do]\");if(d){d.min=this.value;if(!d.value||d.value<this.value)d.value=this.value;}rsCheckVolno();'></div>";
+    echo "<div class='rs-form-group'><label>Datum a čas do *</label><input type='datetime-local' name='ext_datum_do'{$zmax_dt}" . ($old_cd ? '' : ' required') . $ov('ext_datum_do') . " onchange='rsCheckVolno();'></div>";
     echo "</div></div>";
     echo "<div id='rs-ext-den-wrap'{$den_style}><div class='rs-form-row'>";
-    echo "<div class='rs-form-group'><label>Datum od *</label><input type='date' name='ext_datum_od_den'" . ($old_cd ? ' required' : '') . $ov('ext_datum_od_den') . " onchange='var d=document.querySelector(\"[name=ext_datum_do_den]\");if(d){d.min=this.value;if(!d.value||d.value<this.value)d.value=this.value;}rsCheckVolno();'></div>";
-    echo "<div class='rs-form-group'><label>Datum do *</label><input type='date' name='ext_datum_do_den'" . ($old_cd ? ' required' : '') . $ov('ext_datum_do_den') . " onchange='rsCheckVolno();'></div>";
+    echo "<div class='rs-form-group'><label>Datum od *</label><input type='date' name='ext_datum_od_den'{$zmax_d}" . ($old_cd ? ' required' : '') . $ov('ext_datum_od_den') . " onchange='var d=document.querySelector(\"[name=ext_datum_do_den]\");if(d){d.min=this.value;if(!d.value||d.value<this.value)d.value=this.value;}rsCheckVolno();'></div>";
+    echo "<div class='rs-form-group'><label>Datum do *</label><input type='date' name='ext_datum_do_den'{$zmax_d}" . ($old_cd ? ' required' : '') . $ov('ext_datum_do_den') . " onchange='rsCheckVolno();'></div>";
     echo "</div></div>";
     echo "<div id='rs-ext-avail' style='font-size:13px;margin-top:2px;margin-bottom:10px'></div>";
     echo "<div class='rs-form-group'><label>Počet osob *</label><input type='number' name='ext_pocet'" . $ov('ext_pocet', '1') . " min='1' max='500' required style='width:100px'></div>";
@@ -3742,6 +3776,8 @@ function rs_formular_sc(): string {
                 if(d.data.volno){
                     el.innerHTML='<span style="color:#2e7d32;font-weight:500">✓ Termín je volný</span>';
                     document.querySelectorAll('.rs-alert').forEach(function(a){a.style.display='none';});
+                } else if(d.data.zakaz){
+                    el.innerHTML='<span style="color:#c62828;font-weight:500">✗ '+d.data.zakaz+'</span>';
                 } else {
                     el.innerHTML='<span style="color:#c62828;font-weight:500">✗ Termín není volný – vyberte jiný</span>';
                 }
@@ -3891,6 +3927,7 @@ function rs_zpracuj_externi_formular() {
             return rs_alert('Zadejte platnou e-mailovou adresu.','error');
     }
 
+    if (rs_ext_zakazano($datum_do)) return rs_alert(rs_ext_zakaz_text(), 'error');
     if (!rs_je_volno($prostor_id,$seg_ids,$datum_od,$datum_do)) return rs_alert('Zvolený termín bohužel není volný. Vyberte prosím jiný termín.','error');
 
     $token = rs_token();
@@ -4399,6 +4436,7 @@ function rs_sekce_napoveda(): string {
   <li><strong>Ceník pronájmu objektů</strong> – definuje ceny za nocleh a pobyt. Je-li zapnuta funkce vzdušného (ubytovacího poplatku), nastaví se zde sazby podle věkových kategorií ubytovaných. Systém počítá i s tím, že případná městská vyhláška může určité osoby od poplatku osvobodit (například dospělý doprovod) – taková kategorie se označí jako neplatící a do výpočtu se nezapočítá.</li>
   <li><strong>Nastavení</strong> – další obecná konfigurace systému:
     <ul style="margin-top:6px">
+      <li><em>Uzávěra externích rezervací</em> – od zadaného data dále nepůjde přes veřejný formulář rezervovat. V kalendáři jsou tyto dny šedé a formulář na uzávěru upozorní. Interní rezervace vedoucích fungují dál a už podané žádosti se nemění. Po vymazání data se termíny znovu otevřou.</li>
       <li><em>CC e-maily pro správce</em> – seznam adres (oddělených čárkou nebo novým řádkem), které mají dostávat kopie notifikací o nových rezervacích zasílaných správcům.</li>
       <li><em>BCC ke všem notifikacím</em> – seznam adres, které dostávají slepou kopii každého notifikačního e-mailu odeslaného systémem (nejen správcovských notifikací, ale i potvrzení žadatelům apod.).</li>
     </ul>
