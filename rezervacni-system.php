@@ -160,9 +160,17 @@ function rs_je_ext_vypnuto(int $id): bool {
     return true;
 }
 
-function rs_ext_zakaz_od(): string {
-    $d = (string)get_option('rs_ext_zakaz_od', '');
+function rs_ext_datum_opt(string $key): string {
+    $d = (string)get_option($key, '');
     return preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) ? $d : '';
+}
+// Přednost interních: do rs_ext_prednost_do platí uzávěra od rs_ext_zakaz_od, potom od rs_ext_zakaz_dalsi_od.
+function rs_ext_prednost_aktivni(): bool {
+    $a = rs_ext_datum_opt('rs_ext_prednost_do');
+    return $a === '' || date('Y-m-d') <= $a;
+}
+function rs_ext_zakaz_od(): string {
+    return rs_ext_prednost_aktivni() ? rs_ext_datum_opt('rs_ext_zakaz_od') : rs_ext_datum_opt('rs_ext_zakaz_dalsi_od');
 }
 function rs_ext_zakazano(string $datum_do): bool {
     $z = rs_ext_zakaz_od();
@@ -170,7 +178,11 @@ function rs_ext_zakazano(string $datum_do): bool {
 }
 function rs_ext_zakaz_text(): string {
     $z = rs_ext_zakaz_od();
-    return $z ? 'Externí rezervace termínů od ' . date('j. n. Y', strtotime($z)) . ' zatím nepřijímáme. Termíny budou otevřeny později.' : '';
+    if (!$z) return '';
+    $txt = 'Externí rezervace termínů od ' . date('j. n. Y', strtotime($z)) . ' zatím nepřijímáme.';
+    $a = rs_ext_datum_opt('rs_ext_prednost_do');
+    if ($a !== '' && rs_ext_prednost_aktivni()) $txt .= ' Termíny budou otevřeny od ' . date('j. n. Y', strtotime($a . ' +1 day')) . '.';
+    return $txt;
 }
 
 function rs_ext_vypnuto_badge(int $id): string {
@@ -1662,8 +1674,10 @@ function rs_sekce_nastaveni(): string {
         if (!wp_verify_nonce($_POST['_wpnonce'] ?? '', 'rs_nastaveni')) return rs_alert('Neplatný token.','error');
 
         update_option('rs_vzdusne_aktivni', isset($_POST['vzdusne_aktivni']) ? '1' : '0');
-        $zakaz_od = sanitize_text_field($_POST['ext_zakaz_od'] ?? '');
-        update_option('rs_ext_zakaz_od', preg_match('/^\d{4}-\d{2}-\d{2}$/', $zakaz_od) ? $zakaz_od : '');
+        foreach (['ext_prednost_do' => 'rs_ext_prednost_do', 'ext_zakaz_od' => 'rs_ext_zakaz_od', 'ext_zakaz_dalsi_od' => 'rs_ext_zakaz_dalsi_od'] as $pk => $ok) {
+            $dv = sanitize_text_field($_POST[$pk] ?? '');
+            update_option($ok, preg_match('/^\d{4}-\d{2}-\d{2}$/', $dv) ? $dv : '');
+        }
         update_option('rs_doplnujici_info_ext', wp_kses_post($_POST['doplnujici_info_ext'] ?? ''));
         update_option('rs_doplnujici_info_int', wp_kses_post($_POST['doplnujici_info_int'] ?? ''));
         update_option('rs_stredisko_kontakt_jmeno', sanitize_text_field($_POST['stredisko_kontakt_jmeno'] ?? ''));
@@ -1707,9 +1721,15 @@ function rs_sekce_nastaveni(): string {
     echo "<input type='hidden' name='rs_nast_action' value='ulozit'>";
 
     // Uzávěra externích rezervací
-    echo "<div class='rs-card'><h4 class='rs-card-title'>Uzávěra externích rezervací</h4>";
-    echo "<p style='font-size:13px;color:#555;margin-bottom:12px'>Od zadaného data dále nepůjde přes veřejný formulář rezervovat. Interní rezervace vedoucích fungují dál a už podané žádosti se nemění. Pole nechte prázdné, pokud uzávěra nemá platit.</p>";
-    echo "<div class='rs-form-group' style='max-width:220px'><label>Zakázat externí rezervace od data</label><input type='date' name='ext_zakaz_od' value='" . esc_attr(rs_ext_zakaz_od()) . "'></div>";
+    echo "<div class='rs-card'><h4 class='rs-card-title'>Přednost interních rezervací</h4>";
+    echo "<p style='font-size:13px;color:#555;margin-bottom:12px'>Do prvního data mají přednost interní rezervace: externí zájemci pak mohou rezervovat jen termíny před druhým datem. Den po prvním datu se pro ně otevřou termíny až do třetího data, od kterého začíná další uzávěra. Interní rezervace vedoucích fungují vždy a už podané žádosti se nemění. Prázdná pole se nepoužijí.</p>";
+    echo "<div style='display:flex;flex-wrap:wrap;gap:8px 20px'>";
+    echo "<div class='rs-form-group' style='flex:1;min-width:200px'><label>Přednost platí do <span style='font-weight:normal;font-size:12px;color:#666'>(včetně)</span></label><input type='date' name='ext_prednost_do' value='" . esc_attr(rs_ext_datum_opt('rs_ext_prednost_do')) . "'></div>";
+    echo "<div class='rs-form-group' style='flex:1;min-width:200px'><label>Do té doby nejde externě rezervovat od <span style='font-weight:normal;font-size:12px;color:#666'>(první uzavřený den)</span></label><input type='date' name='ext_zakaz_od' value='" . esc_attr(rs_ext_datum_opt('rs_ext_zakaz_od')) . "'></div>";
+    echo "<div class='rs-form-group' style='flex:1;min-width:200px'><label>Pak nejde externě rezervovat od <span style='font-weight:normal;font-size:12px;color:#666'>(další uzávěra)</span></label><input type='date' name='ext_zakaz_dalsi_od' value='" . esc_attr(rs_ext_datum_opt('rs_ext_zakaz_dalsi_od')) . "'></div>";
+    echo "</div>";
+    $ef = rs_ext_zakaz_od();
+    echo "<p style='font-size:12px;color:#888;margin:0'>Právě platí: " . ($ef ? 'externí rezervace od ' . esc_html(date('j. n. Y', strtotime($ef))) . ' nejsou možné.' : 'žádná uzávěra.') . "</p>";
     echo "</div>";
 
     // Doplňující informace
@@ -4436,7 +4456,7 @@ function rs_sekce_napoveda(): string {
   <li><strong>Ceník pronájmu objektů</strong> – definuje ceny za nocleh a pobyt. Je-li zapnuta funkce vzdušného (ubytovacího poplatku), nastaví se zde sazby podle věkových kategorií ubytovaných. Systém počítá i s tím, že případná městská vyhláška může určité osoby od poplatku osvobodit (například dospělý doprovod) – taková kategorie se označí jako neplatící a do výpočtu se nezapočítá.</li>
   <li><strong>Nastavení</strong> – další obecná konfigurace systému:
     <ul style="margin-top:6px">
-      <li><em>Uzávěra externích rezervací</em> – od zadaného data dále nepůjde přes veřejný formulář rezervovat. V kalendáři jsou tyto dny šedé a formulář na uzávěru upozorní. Interní rezervace vedoucích fungují dál a už podané žádosti se nemění. Po vymazání data se termíny znovu otevřou.</li>
+      <li><em>Přednost interních rezervací</em> – tři data. Do prvního data (včetně) mohou externí zájemci rezervovat jen termíny před druhým datem, vedoucí zadávají interní rezervace i na pozdější dobu. Od dne po prvním datu se pro externí otevřou termíny až do třetího data, od kterého platí další uzávěra. Např. přednost do 1. 6. 2027, uzávěra od 13. 9. 2027, další uzávěra od 12. 9. 2028. V kalendáři jsou uzavřené dny šedé a formulář na uzávěru upozorní. Interní rezervace fungují vždy a už podané žádosti se nemění.</li>
       <li><em>CC e-maily pro správce</em> – seznam adres (oddělených čárkou nebo novým řádkem), které mají dostávat kopie notifikací o nových rezervacích zasílaných správcům.</li>
       <li><em>BCC ke všem notifikacím</em> – seznam adres, které dostávají slepou kopii každého notifikačního e-mailu odeslaného systémem (nejen správcovských notifikací, ale i potvrzení žadatelům apod.).</li>
     </ul>
